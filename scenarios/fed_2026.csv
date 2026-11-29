@@ -1,0 +1,9 @@
+scenario,quarter,unemployment,gdp_growth
+baseline,2026Q1,4.6,1.9
+baseline,2026Q2,4.6,1.9
+baseline,2026Q3,4.6,2.0
+baseline,2026Q4,4.5,2.0
+severely_adverse,2026Q1,5.9,-5.4
+severely_adverse,2026Q2,7.2,-4.9
+severely_adverse,2026Q3,8.2,-3.8
+severely_adverse,2026Q4,9.0,-2.7
