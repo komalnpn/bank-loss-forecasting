@@ -1,0 +1,98 @@
+{
+  "recorded": "2026-12-03",
+  "purpose": "Fix every model and interval setting in one place. Settings under as_run were already scored on the holdout on 2026-12-03; any change to them is a post-holdout change and must be reported as such. Settings under prespecified were frozen before any holdout scoring of those methods.",
+  "target": {
+    "definition": "Sum of quarterly net charge-offs in quarters t+1..t+4 divided by loans at origin t",
+    "units": "fraction of origin loans in code; basis points in reports",
+    "sources": {"loans": "FDIC LNLSGR", "nco_ytd": "FDIC NTLNLS, differenced within calendar year"},
+    "missing_flow_rule": "A missing year-to-date value or quarter makes the affected flows missing; the row is excluded"
+  },
+  "splits": {
+    "fit": "last outcome quarter <= 2015Q4",
+    "calibration": "origin >= 2015Q4 and last outcome quarter <= 2019Q4",
+    "holdout": "origin >= 2019Q4 with four mature outcomes and macro observations",
+    "stress_scenario": "bank predictors at 2025Q4; Fed 2026 baseline and severely adverse paths for 2026Q1-Q4 (scenarios/fed_2026.csv)"
+  },
+  "as_run": {
+    "first_holdout_scoring": {
+      "date": "2026-12-03",
+      "repo_commit": "f8b4795",
+      "command": "python project.py empirical --end 2026Q3",
+      "input": "data/empirical-through-2026Q3 (103 quarters, 714,976 bank-quarters)",
+      "holdout_rows_per_model": 109387,
+      "holdout_banks": 4999,
+      "package_versions": "not captured by that run; record from the Mac environment that produced it"
+    },
+    "features": ["trailing_rate", "log_loans", "unemployment_1..4", "gdp_growth_1..4"],
+    "models": {
+      "bank_mean": {"rule": "training mean of the target per bank; pooled training mean for unseen banks"},
+      "pooled_ols": {"estimator": "sklearn LinearRegression, defaults", "features": "common feature list"},
+      "boosting": {"estimator": "sklearn HistGradientBoostingRegressor", "max_iter": 100, "max_leaf_nodes": 15,
+                   "early_stopping": false, "random_state": 24, "other_parameters": "sklearn defaults"}
+    },
+    "interval": {
+      "method": "split conformal on absolute residuals",
+      "level": 0.9,
+      "rank": "ceil(0.9 * (n + 1)) counted from one; infinite radius if rank > n",
+      "calibration_sample": "calibration split, pooled over banks and origins"
+    }
+  },
+  "prespecified": {
+    "chronos2_zero_shot": {
+      "model": "amazon/chronos-2",
+      "revision": "pin the Hugging Face commit sha at the first run and pass it with --revision; a different revision is a different comparator",
+      "series": "per bank quarterly NCO flow / previous-quarter loans, basis points, calendar-quarter index with gaps as NaN, leading NaNs dropped",
+      "context": "all quarters from the bank's first usable quarter through the origin (at most about 100, below the 8,192 limit)",
+      "past_covariates": ["unemployment", "gdp_growth"],
+      "known_future_covariates": ["unemployment_1..4", "gdp_growth_1..4 (realized in the backtest, Fed path in the scenario)"],
+      "prediction_length": 4,
+      "quantile_levels": [0.01, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.99],
+      "point_forecast": "sum of the four median (0.5) quarterly forecasts, divided by 10,000",
+      "loan_growth_assumption": "loans stay at the origin balance over the four quarters; report the bias against realized loan growth",
+      "cross_learning": false,
+      "batch_size": 256,
+      "eligibility": "exactly the calibration and holdout rows that backtest.samples selects for the other models",
+      "interval": "same split-conformal residual method and calibration rows as as_run.interval",
+      "fine_tuning": "none"
+    },
+    "chronos2_lora": {
+      "status": "specified, not yet implemented",
+      "base": "chronos2_zero_shot settings and revision",
+      "training_data": "series truncated at 2015Q4 (fit window) only; no calibration or holdout quarters",
+      "finetune_mode": "lora",
+      "learning_rate": 1e-5,
+      "num_steps": 1000,
+      "batch_size": 256,
+      "prediction_length": 4,
+      "validation": "none; no early stopping or tuning on calibration or holdout data"
+    },
+    "interval_variants": {
+      "applies_to": "every model, from its calibration_forecasts.csv / chronos2_calibration.csv residuals",
+      "split": "as_run.interval, recomputed for checking",
+      "normalized": {
+        "score": "|prediction - actual| / max(rate_volatility, floor)",
+        "rate_volatility": "sample sd of the last eight quarterly flows over origin loans, at least four observed (backtest.panel)",
+        "floor": "10th percentile of rate_volatility in the calibration sample",
+        "missing_scale": "use the calibration median of rate_volatility"
+      },
+      "mondrian_size": {
+        "groups": "quartiles of log origin loans, cut points from the calibration sample",
+        "radius": "split-conformal radius within each group"
+      },
+      "adaptive_aci": {
+        "reference": "Gibbs and Candes (2021)",
+        "start_alpha": 0.1,
+        "gamma": 0.05,
+        "update": "alpha_t = alpha_(t-1) + gamma * (0.1 - miscoverage rate of origin t-4), applied once per origin in calendar order",
+        "feedback_lag_quarters": 4,
+        "scores": "calibration residuals plus holdout residuals of origins <= t-4 (outcomes observed by origin t)",
+        "alpha_bounds": "alpha <= 0 gives an infinite radius; alpha >= 1 gives zero radius"
+      },
+      "reporting": {
+        "per_origin": ["coverage", "mean and median width (bp); an infinite ACI radius makes the mean infinite", "interval score (bp)"],
+        "overall_coverage_band": "90% percentile interval from 2,000 bootstrap resamples of holdout origins, seed 24",
+        "interval_score": "Winkler score at alpha 0.1"
+      }
+    }
+  }
+}

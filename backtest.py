@@ -1,5 +1,6 @@
 """Four-quarter, fixed-origin-denominator conditional loss backtest."""
 import argparse
+import warnings
 from pathlib import Path
 import math
 import numpy as np
@@ -32,6 +33,13 @@ def panel(banks, macro):
     banks['log_loans'] = np.log(loans)
     banks['trailing_rate'] = sum(at(flow,-h) for h in range(4)) / loans
     banks['actual'] = sum(at(flow,h) for h in range(1,5)) / loans
+    # Interval scale known at the origin: dispersion of the last eight quarterly flows over origin loans.
+    # Not a model feature; used only by the normalized conformal variant in intervals.py.
+    past = np.column_stack([at(flow,-h) for h in range(8)]) / loans.to_numpy()[:,None]
+    enough = np.sum(~np.isnan(past), axis=1) >= 4
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        banks['rate_volatility'] = np.where(enough, np.nanstd(past, axis=1, ddof=1), np.nan)
     for h in range(1,5):
         for name in MACRO:
             banks[f'{name}_{h}'] = macro[name].reindex(q+h).to_numpy()
@@ -44,6 +52,13 @@ def samples(frame):
     return (usable[end <= pd.Period('2015Q4')],
             usable[(usable.quarter >= pd.Period('2015Q4')) & (end <= pd.Period('2019Q4'))],
             usable[usable.quarter >= pd.Period('2019Q4')])
+
+
+def split_radius(residuals, level=.90):
+    """Split-conformal radius: absolute residual at rank ceil(level*(n+1)), infinite if that rank exceeds n."""
+    errors = np.sort(np.abs(np.asarray(residuals, dtype=float)))
+    rank = math.ceil(level*(len(errors)+1))
+    return errors[rank-1] if rank <= len(errors) else np.inf
 
 
 def fit_models(train):
@@ -77,16 +92,18 @@ def run(source, out):
         raise ValueError('Insufficient complete quarters for fit, calibration, or holdout')
     out.mkdir(parents=True,exist_ok=True)
     models = fit_models(train)
-    results = []
+    results, calibrated = [], []
+    keep = ['bank','quarter','loans','actual','log_loans','rate_volatility']
     for name, predict in models.items():
-        errors = np.abs(predict(calibration) - calibration.actual)
-        rank = math.ceil(.90*(len(errors)+1))
-        radius = np.sort(errors)[rank-1] if rank <= len(errors) else np.inf
+        fitted = predict(calibration)
+        radius = split_radius(fitted - calibration.actual)
         pred = predict(test)
-        results.append(test[['bank','quarter','loans','actual']].assign(
-            model=name, prediction=pred, lower=pred-radius, upper=pred+radius))
+        results.append(test[keep].assign(model=name, prediction=pred, lower=pred-radius, upper=pred+radius))
+        calibrated.append(calibration[keep].assign(model=name, prediction=fitted))
     forecasts = pd.concat(results,ignore_index=True)
     forecasts.to_csv(out/'forecasts.csv',index=False)
+    # Calibration-window predictions let intervals.py build alternative conformal intervals.
+    pd.concat(calibrated,ignore_index=True).to_csv(out/'calibration_forecasts.csv',index=False)
     metrics = []
     for name, group in forecasts.groupby('model'):
         for origin, subset in [('all',group), *group.groupby('quarter')]:

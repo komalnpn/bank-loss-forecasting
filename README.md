@@ -73,4 +73,6 @@ The submission is a portable template. Set account and partition according to th
 
 Next milestone: validate FDIC reporting units, field history, merger effects, and panel attrition on real filings. Then add a frozen Chronos-2 comparator using past bank losses and known future macro covariates, aligned to the same bank-origins, denominator, and calibration split. Record checkpoint revision, pretraining dates and possible overlap with evaluation data. Treat its historical evaluation as retrospective. Try zero-shot inference before allocating a GPU for fine-tuning. [Chronos-2 model card](https://huggingface.co/amazon/chronos-2)
 
+Chronos-2 and alternative intervals are drafted. Install `requirements-chronos.txt`, then run `python chronos_model.py <snapshot> <results> --revision <sha> --device cuda` and `python intervals.py <results>`, or submit `hpc/chronos.sbatch`. Settings are fixed in `specs/comparison.json`.
+
 After the core comparison, test lagged county-level FEMA declarations and NFIP claims using prior available FDIC Summary of Deposits branch-deposit weights. Compare matched bank-origins with and without exposure for OLS and boosting. Branch presence proxies for lending geography. Claims also reflect insurance take-up and reporting delays. Test alternative weighting and geographic coverage.

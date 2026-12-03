@@ -20,6 +20,10 @@ The current comparison consists of a historical bank mean, pooled linear regress
 | demo.py | Generates a deterministic artificial population and macro history | Offline smoke test |
 | scenarios/fed_2026.csv | Four quarters for each Fed scenario | Fixed-path sensitivity analysis |
 | reconcile.py | Matches two archived Call Report cross-sections against FDIC values | Diagnose measurement differences |
+| specs/comparison.json | Records the three models as first scored on the holdout and the prespecified Chronos-2 and interval-variant settings | Read before changing any model, interval or split setting |
+| chronos_model.py | Chronos-2 zero-shot comparator on the same bank-origins, with split-conformal intervals and the Fed scenario | After backtest.py, with a pinned --revision; GPU recommended |
+| intervals.py | Normalized, size-group (Mondrian) and lag-aware adaptive conformal intervals for every model, plus common-sample point metrics | After backtest.py and, if available, chronos_model.py |
+| hpc/chronos.sbatch | GPU template for chronos_model.py followed by intervals.py | Set account, partition and GPU syntax first |
 | tests/test_panel.py | Checks target arithmetic, quarter alignment, missing quarters and split boundaries | Run after modifying the panel or splitting logic |
 | hpc/backtest.sbatch | Submits the backtest for an already assembled snapshot | CPU run on a configured Slurm cluster |
 | data/ and results/ | Download cache, assembled inputs, model outputs and filing comparisons | Local artifacts excluded from version control |
@@ -78,6 +82,14 @@ Use a fresh output directory when comparing alternative configurations. backtest
 - If a named snapshot exists, project.py reuses it. For a new vintage use another checkout or retain and clearly distinguish both snapshots. Keep data revision and model revision identifiable.
 - Reconcile discrepancies before interpreting dollar-weighted errors. Rank differences by dollar size and fraction of reported balance. Inspect the reporting form, line, consolidation basis, file vintage and possible amendments for selected banks.
 - The Slurm script expects an existing .venv, an assembled input directory and the repository as its submission directory. Site-specific accounts, partitions and environment activation need verification on the target cluster.
+
+## Frozen settings and the added comparators
+
+specs/comparison.json is the record of what is fixed. The three original models were first scored on the real holdout on December 3, 2026, so their settings are recorded as run, and changing them is a post-holdout change. The Chronos-2 and interval-variant settings were frozen before any holdout scoring of those methods.
+
+chronos_model.py forecasts each bank's quarterly net charge-off rate (flow over previous-quarter loans, in basis points) four quarters ahead with unemployment and GDP growth as past and known-future covariates. The prediction is the sum of the four median forecasts, which assumes loans stay at the origin balance. It scores exactly the rows backtest.samples selects. It refuses to run without --revision so the checkpoint is pinned. Its outputs are chronos2_forecasts.csv, chronos2_calibration.csv, chronos2_fed_scenario.csv and chronos2_run.json.
+
+intervals.py needs calibration_forecasts.csv, which backtest.py now writes. Results from runs before this change need a rerun of backtest.py; the point forecasts and split intervals are unchanged. The adaptive variant updates only from outcomes that have matured four quarters later; it ignores the extra filing delay of about two months.
 
 ## Maintaining this file
 
