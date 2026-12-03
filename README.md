@@ -2,6 +2,28 @@
 
 Compare bank-level forecasts of cumulative four-quarter net charge-offs under a supplied macroeconomic path. The initial implementation has a historical bank-mean benchmark, pooled dynamic OLS, histogram gradient boosting, split-conformal intervals and a separate Federal Reserve scenario run. The committed economic data are real. The smoke test uses artificial bank and macro data.
 
+## Project documentation
+
+[Agent guide](agent.md) · [Research and engineering handover](handover.md)
+
+## Start here
+
+Open `results/synthetic/index.html` in the project ZIP for the executed demonstration.
+It includes forecast errors, interval coverage and links to all four output tables.
+
+After installing the requirements below, run `python project.py demo` to rebuild the demonstration.
+Run `python project.py empirical --end 2026Q3` from an environment with access to api.fdic.gov to fetch
+the historical bank panel and produce the same report on real data. The included FRED snapshot ends
+in 2026Q3. Each completed FDIC quarter is saved with its raw pages and hashes under
+`data/fdic-quarters`. Rerunning picks up at the first missing quarter. To collect a fresh vintage,
+use a fresh project directory. If the last requested quarter has no records, use the last published quarter.
+
+The empirical report is written to `results/empirical-through-2026Q3/index.html` for that end date.
+Before using empirical results, reconcile selected bank-quarters against RI-B charge-offs less recoveries
+and the matching loan balance on RC-C. Include a first quarter to check the annual reset and a later quarter
+to check the year-to-date difference. Record the certificate, date, filing amounts, FDIC amounts and differences.
+Chronos-2 and the flood exposure extension are planned.
+
 ## Run locally
 
 From the repository root, use Python 3.11 and run:

@@ -42,18 +42,24 @@ def download(out, start, end, macro_csv=None):
             offset = 0
             while True:
                 query = urlencode(dict(filters=f'REPDTE:{date_key}', fields='CERT,REPDTE,NTLNLS,LNLSGR',
-                                       sort_by='CERT', sort_order='ASC', limit=1000, offset=offset, format='json'))
+                                       sort_by='CERT', sort_order='ASC', limit=10000, offset=offset, format='json'))
                 payload = fetch('https://api.fdic.gov/banks/financials?' + query, raw,
                                 f'fdic-{date_key}-{offset}.json', manifest)
                 page = json.loads(payload)
                 records = [item['data'] for item in page['data']]
                 total = int(page['meta']['total'])
+                if total == 0:
+                    raise ValueError(f'FDIC has no records for {quarter}. Check the last published quarter.')
                 if not records and offset < total:
                     raise ValueError(f'Incomplete FDIC page for {quarter}')
+                if any(str(row.get('REPDTE')) != date_key or row.get('CERT') is None for row in records):
+                    raise ValueError(f'Unexpected FDIC reporting date or missing certificate for {quarter}')
                 rows.extend(records)
                 offset += len(records)
                 if offset >= total:
                     break
+        if not rows:
+            raise ValueError(f'FDIC returned no banks for {start} through {end}. Check the reporting date.')
         banks = pd.DataFrame(rows)
         banks = banks.rename(columns={'CERT':'bank','NTLNLS':'nco_ytd','LNLSGR':'loans'})
         banks['quarter'] = pd.to_datetime(banks.REPDTE.astype(str), format='%Y%m%d').dt.to_period('Q')
