@@ -28,9 +28,9 @@ LAG = SPEC['adaptive_aci']['feedback_lag_quarters']
 def load(out):
     holdout = [pd.read_csv(out / 'forecasts.csv')]
     calibration = [pd.read_csv(out / 'calibration_forecasts.csv')]
-    if (out / 'chronos2_forecasts.csv').exists():
-        holdout.append(pd.read_csv(out / 'chronos2_forecasts.csv'))
-        calibration.append(pd.read_csv(out / 'chronos2_calibration.csv'))
+    for path in sorted(out.glob('chronos2*_forecasts.csv')):  # zero-shot and any fine-tuned variants
+        holdout.append(pd.read_csv(path))
+        calibration.append(pd.read_csv(path.with_name(path.name.replace('_forecasts', '_calibration'))))
     holdout, calibration = pd.concat(holdout, ignore_index=True), pd.concat(calibration, ignore_index=True)
     for frame in (holdout, calibration):
         frame['quarter'] = pd.PeriodIndex(frame.quarter, freq='Q')

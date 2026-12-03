@@ -115,7 +115,7 @@ def load_pipeline(revision, device):
     return BaseChronosPipeline.from_pretrained(MODEL_ID, revision=revision, device_map=device)
 
 
-def run(source, out, pipeline, revision, batch_size=256, scenario_path=None):
+def run(source, out, pipeline, revision, batch_size=256, scenario_path=None, name='chronos2', extra=None):
     banks = pd.read_csv(source / 'banks.csv')
     macro = pd.read_csv(source / 'macro.csv', index_col='quarter')
     macro.index = pd.PeriodIndex(macro.index, freq='Q')
@@ -129,9 +129,9 @@ def run(source, out, pipeline, revision, batch_size=256, scenario_path=None):
     hold = predict_rows(pipeline, test[keep + [c for c in FEATURES if c not in keep]], rates, macro, batch_size)
     skipped['holdout'] = predict_rows.skipped
     out.mkdir(parents=True, exist_ok=True)
-    cal[keep].assign(model='chronos2', prediction=cal.prediction).to_csv(out / 'chronos2_calibration.csv', index=False)
-    hold[keep].assign(model='chronos2', prediction=hold.prediction, lower=hold.prediction - radius,
-                      upper=hold.prediction + radius).to_csv(out / 'chronos2_forecasts.csv', index=False)
+    cal[keep].assign(model=name, prediction=cal.prediction).to_csv(out / f'{name}_calibration.csv', index=False)
+    hold[keep].assign(model=name, prediction=hold.prediction, lower=hold.prediction - radius,
+                      upper=hold.prediction + radius).to_csv(out / f'{name}_forecasts.csv', index=False)
     scenario_rows = 0
     scenario_path = scenario_path or Path(__file__).parent / 'scenarios/fed_2026.csv'
     scenario = pd.read_csv(scenario_path)
@@ -147,17 +147,17 @@ def run(source, out, pipeline, revision, batch_size=256, scenario_path=None):
         if len(fixed):
             pred = predict_rows(pipeline, fixed, rates, macro, batch_size)
             skipped[f'scenario_{label}'] = predict_rows.skipped
-            response.append(pred[['bank', 'quarter', 'loans']].assign(scenario=label, model='chronos2',
+            response.append(pred[['bank', 'quarter', 'loans']].assign(scenario=label, model=name,
                                                                       prediction=pred.prediction))
     if response:
         scenario_frame = pd.concat(response)
-        scenario_frame.to_csv(out / 'chronos2_fed_scenario.csv', index=False)
+        scenario_frame.to_csv(out / f'{name}_fed_scenario.csv', index=False)
         scenario_rows = len(scenario_frame)
-    record = dict(model=MODEL_ID, revision=revision, run_at=datetime.now(timezone.utc).isoformat(),
+    record = dict(name=name, model=MODEL_ID, revision=revision, **(extra or {}), run_at=datetime.now(timezone.utc).isoformat(),
                   spec=SPEC, radius=float(radius), calibration_rows=len(cal), holdout_rows=len(hold),
                   scenario_rows=scenario_rows, skipped_no_history=skipped, python=platform.python_version(), versions=_versions())
-    (out / 'chronos2_run.json').write_text(json.dumps(record, indent=2, default=str))
-    print(f'Chronos-2: calibration {len(cal)}, holdout {len(hold)}, radius {10000 * radius:.1f} bp')
+    (out / f'{name}_run.json').write_text(json.dumps(record, indent=2, default=str))
+    print(f'{name}: calibration {len(cal)}, holdout {len(hold)}, radius {10000 * radius:.1f} bp')
     return record
 
 
