@@ -83,6 +83,16 @@ def build_inputs(rows, rates, macro):
 def predict_rows(pipeline, frame, rates, macro, batch_size):
     """Four-quarter cumulative rate (fraction of origin loans) for every row of frame."""
     out = []
+    first = rates.dropna(subset=['rate_bp']).groupby('bank').quarter.min()
+    start = frame.bank.map(first)
+    usable = start.notna() & (start <= pd.PeriodIndex(frame.quarter, freq='Q'))
+    predict_rows.skipped = int((~usable).sum())
+    if predict_rows.skipped:
+        # A bank with no positive prior-quarter loans up to the origin has no rate history for Chronos-2.
+        # These rows get no Chronos-2 prediction; intervals.py scores all models on the common sample.
+        print(f'Skipping {predict_rows.skipped} rows with no usable history, e.g. banks '
+              f'{sorted(frame.bank[~usable].unique())[:5]}', flush=True)
+    frame = frame[usable]
     for origin, rows in frame.groupby('quarter', sort=True):
         context, future = build_inputs(rows, rates, macro)
         forecast = pipeline.predict_df(context, future_df=future, id_column='item_id', timestamp_column='timestamp',
@@ -114,8 +124,10 @@ def run(source, out, pipeline, revision, batch_size=256, scenario_path=None):
     rates = quarterly_rates(banks)
     keep = ['bank', 'quarter', 'loans', 'actual', 'log_loans', 'rate_volatility']
     cal = predict_rows(pipeline, calibration[keep + [c for c in FEATURES if c not in keep]], rates, macro, batch_size)
+    skipped = dict(calibration=predict_rows.skipped)
     radius = split_radius(cal.prediction - cal.actual)
     hold = predict_rows(pipeline, test[keep + [c for c in FEATURES if c not in keep]], rates, macro, batch_size)
+    skipped['holdout'] = predict_rows.skipped
     out.mkdir(parents=True, exist_ok=True)
     cal[keep].assign(model='chronos2', prediction=cal.prediction).to_csv(out / 'chronos2_calibration.csv', index=False)
     hold[keep].assign(model='chronos2', prediction=hold.prediction, lower=hold.prediction - radius,
@@ -134,6 +146,7 @@ def run(source, out, pipeline, revision, batch_size=256, scenario_path=None):
                 fixed[f'{key}_{h}'] = getattr(row, key)
         if len(fixed):
             pred = predict_rows(pipeline, fixed, rates, macro, batch_size)
+            skipped[f'scenario_{label}'] = predict_rows.skipped
             response.append(pred[['bank', 'quarter', 'loans']].assign(scenario=label, model='chronos2',
                                                                       prediction=pred.prediction))
     if response:
@@ -142,7 +155,7 @@ def run(source, out, pipeline, revision, batch_size=256, scenario_path=None):
         scenario_rows = len(scenario_frame)
     record = dict(model=MODEL_ID, revision=revision, run_at=datetime.now(timezone.utc).isoformat(),
                   spec=SPEC, radius=float(radius), calibration_rows=len(cal), holdout_rows=len(hold),
-                  scenario_rows=scenario_rows, python=platform.python_version(), versions=_versions())
+                  scenario_rows=scenario_rows, skipped_no_history=skipped, python=platform.python_version(), versions=_versions())
     (out / 'chronos2_run.json').write_text(json.dumps(record, indent=2, default=str))
     print(f'Chronos-2: calibration {len(cal)}, holdout {len(hold)}, radius {10000 * radius:.1f} bp')
     return record
