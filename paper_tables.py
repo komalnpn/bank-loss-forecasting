@@ -24,7 +24,7 @@ def load(out):
     f = f[k == f.model.nunique()].copy()
     f['err'] = (f.prediction - f.actual) * 1e4
     f['ae'] = f.err.abs()
-    f['cov'] = (f.actual >= f.lower) & (f.actual <= f.upper)
+    f['cov'] = ((f.actual >= f.lower) & (f.actual <= f.upper)).where(f.lower.notna())  # no bands for hybrids
     return f
 
 
