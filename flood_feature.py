@@ -42,8 +42,7 @@ def weights():
 
 
 def exposure(frame, w, hits):
-    quarters = pd.period_range(frame.quarter.min() - 4, frame.quarter.max() + 4, freq='Q')
-    hit = set(zip(hits.county, hits.quarter))
+    by_quarter = hits.groupby('quarter').county.agg(set)
     result = []
     for t in sorted(frame.quarter.unique()):
         year = t.year if t.quarter == 4 else t.year - 1
@@ -51,8 +50,8 @@ def exposure(frame, w, hits):
         if wt.empty:
             continue
         for name, window in [('flood_past', range(-3, 1)), ('flood_future', range(1, 5))]:
-            qs = [t + k for k in window]
-            flag = np.array([any((c, q) in hit for q in qs) for c in wt.county])
+            counties = set().union(*(by_quarter.get(t + k, set()) for k in window))
+            flag = wt.county.isin(counties).to_numpy()
             share = wt.assign(f=flag * wt.w).groupby('bank').f.sum()
             result.append(pd.DataFrame(dict(bank=share.index, quarter=t, feature=name, value=share.values)))
     out = pd.concat(result).pivot_table(index=['bank', 'quarter'], columns='feature', values='value').reset_index()
@@ -63,7 +62,7 @@ def exposure(frame, w, hits):
 def boost(train, test, features):
     model = HistGradientBoostingRegressor(max_iter=100, max_leaf_nodes=15, early_stopping=False, random_state=24)
     model.fit(train[features], train.actual)
-    return test.assign(prediction=model.predict(test[features]))
+    return test.assign(prediction=model.predict(test[features]), lower=np.nan, upper=np.nan)  # no intervals here
 
 
 if __name__ == '__main__':
@@ -84,7 +83,7 @@ if __name__ == '__main__':
         rows.append(dict(model=label, **score(pred)))
         hit = pred[pred.flood_future.fillna(0) > 0.25]
         rows.append(dict(model=label + ' | future share>25%', **score(hit)))
-    table = pd.DataFrame(rows)
+    table = pd.DataFrame(rows).drop(columns='coverage_90')
     table.to_csv(out / 'flood_comparison.csv', index=False)
     cover = frame.assign(has=frame.flood_past.notna()).groupby(frame.quarter.dt.year).has.mean()
     cover.to_csv(out / 'flood_coverage_by_year.csv')
