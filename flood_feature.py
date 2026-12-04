@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.linear_model import LinearRegression
 
 from backtest import FEATURES, panel, samples, score
 
@@ -30,6 +31,17 @@ def county_hits():
     return d[['county', 'quarter']].drop_duplicates()
 
 
+def county_claims():
+    """NFIP paid claims (building + contents + ICC, dollars) per county and quarter of loss."""
+    cols = ['countyCode', 'dateOfLoss', 'amountPaidOnBuildingClaim', 'amountPaidOnContentsClaim',
+            'amountPaidOnIncreasedCostOfComplianceClaim']
+    c = pd.read_parquet(ROOT / 'data/fema/nfip/NfipClaimsV3.parquet', columns=cols).dropna(subset=['countyCode', 'dateOfLoss'])
+    c['paid'] = c[cols[2:]].astype(float).fillna(0).sum(axis=1)  # parquet stores decimals
+    c['county'] = c.countyCode.astype(str).str.zfill(5)
+    c['quarter'] = pd.PeriodIndex(pd.to_datetime(c.dateOfLoss, utc=True).dt.tz_localize(None), freq='Q')
+    return c.groupby(['county', 'quarter']).paid.sum()
+
+
 def weights():
     out = []
     for path in sorted((ROOT / 'data/sod').glob('*.csv')):
@@ -41,7 +53,7 @@ def weights():
     return pd.concat(out).rename(columns={'CERT': 'bank', 'YEAR': 'year'})
 
 
-def exposure(frame, w, hits):
+def exposure(frame, w, hits, claims=None):
     by_quarter = hits.groupby('quarter').county.agg(set)
     result = []
     for t in sorted(frame.quarter.unique()):
@@ -54,13 +66,24 @@ def exposure(frame, w, hits):
             flag = wt.county.isin(counties).to_numpy()
             share = wt.assign(f=flag * wt.w).groupby('bank').f.sum()
             result.append(pd.DataFrame(dict(bank=share.index, quarter=t, feature=name, value=share.values)))
+            if claims is not None:
+                # Deposit-weighted log NFIP dollars paid in the bank's counties over the window.
+                paid = sum(claims.get(t + k, pd.Series(dtype=float)).reindex(wt.county).fillna(0).to_numpy()
+                           for k in window)
+                value = wt.assign(f=wt.w * np.log1p(paid)).groupby('bank').f.sum()
+                result.append(pd.DataFrame(dict(bank=value.index, quarter=t, feature=name.replace('flood', 'nfip'),
+                                                value=value.values)))
     out = pd.concat(result).pivot_table(index=['bank', 'quarter'], columns='feature', values='value').reset_index()
     out.columns.name = None
     return out
 
 
-def boost(train, test, features):
-    model = HistGradientBoostingRegressor(max_iter=100, max_leaf_nodes=15, early_stopping=False, random_state=24)
+def boost(train, test, features, kind='boosting'):
+    if kind == 'boosting':
+        model = HistGradientBoostingRegressor(max_iter=100, max_leaf_nodes=15, early_stopping=False, random_state=24)
+    else:  # OLS cannot take missing values: rows without SOD weights get zero exposure
+        model = LinearRegression()
+        train, test = train.fillna({f: 0 for f in features}), test.fillna({f: 0 for f in features})
     model.fit(train[features], train.actual)
     return test.assign(prediction=model.predict(test[features]), lower=np.nan, upper=np.nan)  # no intervals here
 
@@ -72,14 +95,18 @@ if __name__ == '__main__':
     macro = pd.read_csv(source / 'macro.csv', index_col='quarter')
     macro.index = pd.PeriodIndex(macro.index, freq='Q')
     frame = panel(banks, macro)
-    feats = exposure(frame, weights(), county_hits())
+    claims = county_claims()
+    claims = {q: g.droplevel('quarter') for q, g in claims.groupby(level='quarter')}
+    feats = exposure(frame, weights(), county_hits(), claims)
     feats.to_csv(out / 'flood_exposure.csv', index=False)
     frame = frame.merge(feats, on=['bank', 'quarter'], how='left')
     train, _, test = samples(frame)
     rows = []
-    for label, extra in [('boosting', []), ('boosting+flood_past', ['flood_past']),
-                         ('boosting+flood_past+future', ['flood_past', 'flood_future'])]:
-        pred = boost(train, test, FEATURES + extra)
+    specs = [(kind, extra) for kind in ['boosting', 'pooled_ols'] for extra in
+             [[], ['flood_past'], ['flood_past', 'flood_future'], ['nfip_past'], ['nfip_past', 'nfip_future']]]
+    for kind, extra in specs:
+        label = '+'.join([kind] + extra)
+        pred = boost(train, test, FEATURES + extra, kind)
         rows.append(dict(model=label, **score(pred)))
         hit = pred[pred.flood_future.fillna(0) > 0.25]
         rows.append(dict(model=label + ' | future share>25%', **score(hit)))

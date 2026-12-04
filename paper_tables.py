@@ -92,8 +92,9 @@ if __name__ == '__main__':
         t = pd.read_csv(flood).set_index('model')[['rows', 'banks', 'mae_bp', 'rmse_bp', 'loan_weighted_mae_bp']]
         t.columns = ['Bank-origins', 'Banks', 'MAE (bp)', 'RMSE (bp)', 'Loan-weighted MAE (bp)']
         t.index = (t.index.str.replace(' | future share>25%', ', rows with >25% of deposits later declared', regex=False)
-                   .str.replace('boosting', 'Boosting', regex=False).str.replace('+', ' + ', regex=False))
-        tables['Table 5. Gradient boosting with deposit-weighted FEMA flood-type declaration exposure'] = t
+                   .str.replace('boosting', 'Boosting', regex=False).str.replace('pooled_ols', 'Pooled OLS', regex=False)
+                   .str.replace('+', ' + ', regex=False))
+        tables['Table 5. Boosting and OLS with deposit-weighted flood exposure (FEMA declarations: flood_*; NFIP paid claims: nfip_*)'] = t
     md = []
     for i, (title, t) in enumerate(tables.items(), 1):
         t = t.rename(index=NAMES)
