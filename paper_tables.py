@@ -1,0 +1,92 @@
+"""Draft paper tables from a results directory that holds all five models' outputs.
+
+Usage: python paper_tables.py results/empirical-through-2026Q3-chronos
+Writes tables.md plus one CSV per table into <results>/paper_tables/.
+"""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+NAMES = {'bank_mean': 'Historical bank mean', 'pooled_ols': 'Pooled OLS', 'boosting': 'Gradient boosting',
+         'chronos2': 'Chronos-2 zero-shot', 'chronos2_lora': 'Chronos-2 LoRA'}
+SHOCK = ['2019Q4', '2020Q1', '2020Q2']
+
+
+def load(out):
+    f = pd.concat([pd.read_csv(out / 'forecasts.csv')] +
+                  [pd.read_csv(p) for p in sorted(out.glob('chronos2*_forecasts.csv'))], ignore_index=True)
+    k = f.groupby(['bank', 'quarter']).model.transform('nunique')
+    f = f[k == f.model.nunique()].copy()
+    f['err'] = (f.prediction - f.actual) * 1e4
+    f['ae'] = f.err.abs()
+    f['cov'] = (f.actual >= f.lower) & (f.actual <= f.upper)
+    return f
+
+
+def accuracy(f):
+    g = f.groupby('model')
+    t = pd.DataFrame({'MAE (bp)': g.ae.mean(), 'Median AE (bp)': g.ae.median(),
+                      'RMSE (bp)': g.err.apply(lambda e: np.sqrt((e ** 2).mean())),
+                      'Loan-weighted MAE (bp)': g[['ae', 'loans']].apply(lambda x: np.average(x.ae, weights=x.loans)),
+                      'MAE, shock origins 2019Q4-2020Q2 (bp)': f[f.quarter.isin(SHOCK)].groupby('model').ae.mean(),
+                      'MAE, other origins (bp)': f[~f.quarter.isin(SHOCK)].groupby('model').ae.mean(),
+                      'Origins with lowest MAE': f.groupby(['quarter', 'model']).ae.mean().unstack().idxmin(axis=1)
+                      .value_counts().reindex(g.ae.mean().index).fillna(0).astype(int),
+                      '90% split coverage': g['cov'].mean()})
+    return t.sort_values('MAE (bp)')
+
+
+def by_size(f):
+    f = f.assign(size=pd.qcut(f.loans, 4, labels=['Smallest 25%', '25-50%', '50-75%', 'Largest 25%']))
+    return f.pivot_table(index='model', columns='size', values='ae', aggfunc='mean', observed=True)
+
+
+def intervals(out):
+    i = pd.read_csv(out / 'interval_metrics.csv')
+    i = i[i.origin == 'all']
+    cov = i.pivot(index='model', columns='variant', values='coverage')
+    width_col = [c for c in i.columns if c.startswith('width') or c.startswith('mean_width')][0]
+    width = i.pivot(index='model', columns='variant', values=width_col)
+    return cov.add_suffix(' coverage').join(width.add_suffix(' width (bp)'))
+
+
+def scenario(out):
+    s = pd.concat([pd.read_csv(out / 'fed_scenario.csv')] +
+                  [pd.read_csv(p) for p in sorted(out.glob('chronos2*_fed_scenario.csv'))], ignore_index=True)
+    p = s.pivot_table(index=['bank', 'loans', 'model'], columns='scenario', values='prediction').reset_index()
+    p['d'] = (p.severely_adverse - p.baseline) * 1e4
+    g = p.groupby('model')
+    return pd.DataFrame({'Median shift (bp)': g.d.median(), '10th pct (bp)': g.d.quantile(.1),
+                         '90th pct (bp)': g.d.quantile(.9),
+                         'Loan-weighted shift (bp)': g[['d', 'loans']].apply(lambda x: np.average(x.d, weights=x.loans)),
+                         'Share with lower adverse loss': g.d.apply(lambda d: (d < 0).mean()),
+                         'Implied extra losses ($bn)': g[['d', 'loans']].apply(lambda x: (x.d / 1e4 * x.loans).sum() * 1000 / 1e9)})
+
+
+def markdown(t):
+    cell = lambda v: f'{v:,.2f}' if isinstance(v, (float, np.floating)) else str(v)
+    head = [t.index.name or ''] + [str(c) for c in t.columns]
+    lines = ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)]
+    lines += ['| ' + ' | '.join([str(i)] + [cell(v) for v in row]) + ' |' for i, row in zip(t.index, t.to_numpy())]
+    return '\n'.join(lines)
+
+
+if __name__ == '__main__':
+    out = Path(sys.argv[1])
+    dest = out / 'paper_tables'
+    dest.mkdir(exist_ok=True)
+    f = load(out)
+    tables = {'Table 1. Holdout accuracy, common sample of %d bank-origins, %d banks, origins %s-%s'
+              % (len(f) // f.model.nunique(), f.bank.nunique(), f.quarter.min(), f.quarter.max()): accuracy(f),
+              'Table 2. MAE (bp) by origin loan-size quartile': by_size(f),
+              'Table 3. 90% conformal intervals by method': intervals(out),
+              'Table 4. Fed 2026 severely adverse minus baseline, 2025Q4 origin': scenario(out)}
+    md = []
+    for i, (title, t) in enumerate(tables.items(), 1):
+        t = t.rename(index=NAMES)
+        t.to_csv(dest / f'table{i}.csv')
+        md += [f'### {title}', '', markdown(t), '']
+    (dest / 'tables.md').write_text('\n'.join(md))
+    print('\n'.join(md))
