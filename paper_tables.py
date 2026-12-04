@@ -11,13 +11,15 @@ import numpy as np
 import pandas as pd
 
 NAMES = {'bank_mean': 'Historical bank mean', 'pooled_ols': 'Pooled OLS', 'boosting': 'Gradient boosting',
-         'chronos2': 'Chronos-2 zero-shot', 'chronos2_lora': 'Chronos-2 LoRA'}
+         'chronos2': 'Chronos-2 zero-shot', 'chronos2_lora': 'Chronos-2 LoRA',
+         'hybrid_boosting': 'Hybrid: Chronos-2 + boosting response', 'hybrid_pooled_ols': 'Hybrid: Chronos-2 + OLS response'}
 SHOCK = ['2019Q4', '2020Q1', '2020Q2']
 
 
 def load(out):
     f = pd.concat([pd.read_csv(out / 'forecasts.csv')] +
-                  [pd.read_csv(p) for p in sorted(out.glob('chronos2*_forecasts.csv'))], ignore_index=True)
+                  [pd.read_csv(p) for p in sorted(out.glob('chronos2*_forecasts.csv'))] +
+                  [pd.read_csv(p) for p in sorted(out.glob('hybrid_*_forecasts.csv'))], ignore_index=True)
     k = f.groupby(['bank', 'quarter']).model.transform('nunique')
     f = f[k == f.model.nunique()].copy()
     f['err'] = (f.prediction - f.actual) * 1e4
@@ -55,7 +57,8 @@ def intervals(out):
 
 def scenario(out):
     s = pd.concat([pd.read_csv(out / 'fed_scenario.csv')] +
-                  [pd.read_csv(p) for p in sorted(out.glob('chronos2*_fed_scenario.csv'))], ignore_index=True)
+                  [pd.read_csv(p) for p in sorted(out.glob('chronos2*_fed_scenario.csv'))] +
+                  [pd.read_csv(p) for p in sorted(out.glob('hybrid_fed_scenario.csv'))], ignore_index=True)
     p = s.pivot_table(index=['bank', 'loans', 'model'], columns='scenario', values='prediction').reset_index()
     p['d'] = (p.severely_adverse - p.baseline) * 1e4
     g = p.groupby('model')
@@ -95,6 +98,19 @@ if __name__ == '__main__':
                    .str.replace('boosting', 'Boosting', regex=False).str.replace('pooled_ols', 'Pooled OLS', regex=False)
                    .str.replace('+', ' + ', regex=False))
         tables['Table 5. Boosting and OLS with deposit-weighted flood exposure (FEMA declarations: flood_*; NFIP paid claims: nfip_*)'] = t
+    if (out / 'diebold_mariano.csv').exists():  # written by significance.py
+        d = pd.read_csv(out / 'diebold_mariano.csv')
+        d = d[d.versus.isin(['boosting', 'chronos2']) & (d.model != d.versus)]
+        d['cell'] = d.apply(lambda r: f'{r.mean_diff:+,.1f} (p={r.p_two_sided:.3f})', axis=1)
+        t = d.pivot_table(index=['model', 'versus'], columns='loss', values='cell', aggfunc='first')
+        t.index = [f'{NAMES.get(a, a)} vs {NAMES.get(b, b)}' for a, b in t.index]
+        tables['Table 6. Diebold-Mariano: mean loss difference per origin (negative = first model better), HAC p-value'] = t
+        m = pd.read_csv(out / 'model_confidence_set.csv').set_index('loss')
+        for c in m.columns:
+            m[c] = m[c].fillna('').map(lambda v: ', '.join(NAMES.get(x.split(' (')[0], x.split(' (')[0]) +
+                                                         (' (' + x.split(' (')[1] if ' (' in x else '') for x in v.split(', ')) if v else '')
+        m.columns = ['90% model confidence set', 'Eliminated, in order (MCS p-value)']
+        tables['Table 7. Model confidence set (Tmax, block bootstrap over origins)'] = m
     md = []
     for i, (title, t) in enumerate(tables.items(), 1):
         t = t.rename(index=NAMES)
