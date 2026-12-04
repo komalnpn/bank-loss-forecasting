@@ -1,6 +1,7 @@
 """Draft paper tables from a results directory that holds all five models' outputs.
 
 Usage: python paper_tables.py results/empirical-through-2026Q3-chronos
+Adds Table 5 when results/flood-through-2026Q3/flood_comparison.csv exists.
 Writes tables.md plus one CSV per table into <results>/paper_tables/.
 """
 import sys
@@ -69,7 +70,10 @@ def markdown(t):
     cell = lambda v: f'{v:,.2f}' if isinstance(v, (float, np.floating)) else str(v)
     head = [t.index.name or ''] + [str(c) for c in t.columns]
     lines = ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)]
-    lines += ['| ' + ' | '.join([str(i)] + [cell(v) for v in row]) + ' |' for i, row in zip(t.index, t.to_numpy())]
+    ints = [pd.api.types.is_integer_dtype(t[c]) for c in t.columns]
+    for i, (_, row) in zip(t.index, t.iterrows()):
+        values = [f'{int(v):,}' if is_int else cell(v) for v, is_int in zip(row, ints)]
+        lines.append('| ' + ' | '.join([str(i)] + values) + ' |')
     return '\n'.join(lines)
 
 
@@ -83,6 +87,13 @@ if __name__ == '__main__':
               'Table 2. MAE (bp) by origin loan-size quartile': by_size(f),
               'Table 3. 90% conformal intervals by method': intervals(out),
               'Table 4. Fed 2026 severely adverse minus baseline, 2025Q4 origin': scenario(out)}
+    flood = out.parent / 'flood-through-2026Q3' / 'flood_comparison.csv'
+    if flood.exists():  # written by flood_feature.py
+        t = pd.read_csv(flood).set_index('model')[['rows', 'banks', 'mae_bp', 'rmse_bp', 'loan_weighted_mae_bp']]
+        t.columns = ['Bank-origins', 'Banks', 'MAE (bp)', 'RMSE (bp)', 'Loan-weighted MAE (bp)']
+        t.index = (t.index.str.replace(' | future share>25%', ', rows with >25% of deposits later declared', regex=False)
+                   .str.replace('boosting', 'Boosting', regex=False).str.replace('+', ' + ', regex=False))
+        tables['Table 5. Gradient boosting with deposit-weighted FEMA flood-type declaration exposure'] = t
     md = []
     for i, (title, t) in enumerate(tables.items(), 1):
         t = t.rename(index=NAMES)
