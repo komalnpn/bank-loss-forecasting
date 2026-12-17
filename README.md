@@ -1,76 +1,120 @@
-# Bank loan loss forecasting
+# Forecasting U.S. Bank Loan Losses with Time-Series Foundation Models
 
-Compare bank-level forecasts of cumulative four-quarter net charge-offs under a supplied macroeconomic path. The initial implementation has a historical bank-mean benchmark, pooled dynamic OLS, histogram gradient boosting, split-conformal intervals and a separate Federal Reserve scenario run. The committed economic data are real. The smoke test uses artificial bank and macro data.
+![Python 3.11](https://img.shields.io/badge/python-3.11-blue)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-1.7-orange)
+![Data: FDIC + FRED](https://img.shields.io/badge/data-FDIC%20%7C%20FRED%20%7C%20FEMA-lightgrey)
 
-## Project documentation
+An end-to-end research pipeline that forecasts each U.S. bank's **four-quarter net charge-off rate** from public regulatory filings and compares zero-shot time-series foundation models (Chronos-2, TimesFM 3.0) with gradient boosting and econometric panel models.
 
-[Agent guide](agent.md) · [Research and engineering handover](handover.md)
+The study covers **4,999 banks and 714,976 bank-quarters (2001Q1–2026Q3)** from FDIC Call Reports. It includes a rolling-origin backtest over 2008–2025, formal forecast-comparison tests, leakage checks for the pretrained models, conformal prediction intervals and Federal Reserve stress scenarios.
 
-## Start here
+## Key findings
 
-Open `results/synthetic/index.html` in the project ZIP for the executed demonstration.
-It includes forecast errors, interval coverage and links to all four output tables.
+- **Persistence is a strong baseline.** At a one-year horizon, charge-offs are highly persistent. On the 2019–2025 holdout, "next year equals last year" ties Chronos-2 and median-loss boosting.
+- **Foundation models win where it matters most for supervisors.** With only real-time macro information (no-change, VAR and Survey of Professional Forecasters paths), TimesFM 3.0 has the lowest loan-weighted error over 2008–2025: **27.0–27.7 bp** against 29.4–30.7 bp for Chronos-2 and 31.9–34.3 bp for boosting (Diebold–Mariano p ≤ 0.02).
+- **The ranking depends on the loss function.** Most of Chronos-2's initial edge over boosting disappears once boosting is fit to the same median target with absolute-error loss.
+- **Leakage checks pass.** Forecasts are unchanged when all dates are shifted by 120 years, and both foundation models still beat boosting on a synthetic panel they cannot have seen.
+- **Intervals need conditional calibration.** Split-conformal 90% intervals reach 90–93% coverage overall but only 73–78% in the financial crisis and for the most volatile banks. A volatility-stratified (Mondrian) variant restores 89–94% coverage in every volatility group.
+- **Flood exposure is not a driver of losses.** A well-powered two-way fixed-effects design rules out effects above about 1 bp.
 
-After installing the requirements below, run `python project.py demo` to rebuild the demonstration.
-Run `python project.py empirical --end 2026Q3` from an environment with access to api.fdic.gov to fetch
-the historical bank panel and produce the same report on real data. The included FRED snapshot ends
-in 2026Q3. Each completed FDIC quarter is saved with its raw pages and hashes under
-`data/fdic-quarters`. Rerunning picks up at the first missing quarter. To collect a fresh vintage,
-use a fresh project directory. If the last requested quarter has no records, use the last published quarter.
+## Results
 
-The empirical report is written to `results/empirical-through-2026Q3/index.html` for that end date.
-Before using empirical results, reconcile selected bank-quarters against RI-B charge-offs less recoveries
-and the matching loan balance on RC-C. Include a first quarter to check the annual reset and a later quarter
-to check the year-to-date difference. Record the certificate, date, filing amounts, FDIC amounts and differences.
-Chronos-2 and the flood exposure extension are planned.
+### Aggregate forecasts on the 2019–2025 holdout
 
-## Run locally
+![Realized vs predicted four-quarter loss rates, loan-weighted and median bank](docs/figures/fig1_aggregate_forecasts.png)
 
-From the repository root, use Python 3.11 and run:
+Loan-weighted (left) and median-bank (right) loss rates at each forecast origin. Chronos-2 and gradient boosting track the realized path after the 2020 shock. Pooled OLS is badly biased for large banks.
+
+### Individual banks
+
+![Realized vs predicted loss rates for four example banks](docs/figures/fig2_example_banks.png)
+
+Four banks across the size and volatility range, with the Chronos-2 90% interval shaded.
+
+### Response to the Federal Reserve 2026 severely adverse scenario
+
+![Extra four-quarter losses each model predicts under the Fed severely adverse path](docs/figures/fig3_scenario_response.png)
+
+Extra losses each model predicts when unemployment rises to about 9% and GDP contracts. The foundation models respond weakly to the macro path, while boosting and OLS react strongly. This motivates a hybrid design that uses a foundation model for the level and a macro model for the stress response (`hybrid.py`).
+
+## Methodology
+
+| Component | Approach |
+|---|---|
+| **Target** | Sum of the next four quarterly net charge-offs divided by loans at the origin, in basis points |
+| **Features** | Trailing four-quarter loss rate, log loans, and four quarters each of unemployment and real GDP growth |
+| **Models** | Persistence, historical bank mean, pooled OLS, panel fixed-effects OLS and median regressions, histogram gradient boosting (squared and absolute-error loss), Chronos-2 and TimesFM 3.0 (zero-shot) |
+| **Macro paths** | Realized, no-change, VAR(1) estimated on data up to the origin, and the Philadelphia Fed SPF |
+| **Evaluation** | Fixed holdout (2019Q4–2025Q3, 109,387 common bank-origins) and expanding-window rolling origins (71 origins, 2008–2025) with no outcome quarter shared across fit, calibration and test |
+| **Statistical tests** | Diebold–Mariano with HLN correction and Newey–West variance, model confidence set, Giacomini–Rossi fluctuation test, Murphy diagrams |
+| **Uncertainty** | Split conformal, Mondrian conformal by size and volatility, normalized and adaptive conformal intervals |
+| **Stress testing** | Federal Reserve 2026 baseline and severely adverse scenarios, with a Shapley split of the response into unemployment and GDP effects |
+
+## Repository structure
+
+```
+├── project.py            # Entry point: demo, cached FDIC download, backtest and HTML report
+├── fetch.py              # FDIC BankFind API client with pagination, hashing and resumable snapshots
+├── macro.py              # Builds the quarterly macro panel from native FRED series
+├── backtest.py           # Targets, features, splits, models, conformal intervals and Fed scenarios
+├── significance.py       # Diebold–Mariano tests and model confidence set
+├── stress_drivers.py     # Shapley decomposition of stress responses
+├── hybrid.py             # Foundation-model level plus macro-model stress response
+├── flood_data.py         # FDIC Summary of Deposits and OpenFEMA downloads
+├── flood_feature.py      # Deposit-weighted county flood exposure per bank
+├── flood_residuals.py    # Forecast residuals by realized flood exposure
+├── reconcile.py          # Checks FDIC values against archived Call Report schedules
+├── paper_tables.py       # Paper tables from a results directory
+├── make_figures.py       # Figures shown above
+├── demo.py               # Synthetic bank panel for an offline smoke test
+├── inputs/fred/          # FRED unemployment and real GDP growth snapshot
+├── scenarios/            # Federal Reserve 2026 scenario paths
+├── hpc/                  # Slurm job template
+├── tests/                # Unit tests for target construction and splits
+└── docs/figures/         # Result figures
+```
+
+## Getting started
+
+Requires Python 3.11.
 
 ```sh
 python3.11 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+pip install -r requirements.txt
 python -m unittest discover -s tests
-python demo.py
-python backtest.py data/synthetic results/synthetic
 ```
 
-For the empirical run, download a new FDIC snapshot and use the included FRED panel:
+**Synthetic demo (offline):**
 
 ```sh
-python fetch.py data/empirical --macro-csv inputs/fred/macro.csv
-python backtest.py data/empirical results/empirical
+python project.py demo
 ```
 
-Omit the macro argument to refresh both sources. The downloader starts in 2001Q1, queries all reporting banks by quarter and saves raw responses with retrieval time and SHA-256 hashes. It publishes a snapshot only after the download completes. Use a new directory for each vintage. To shorten a connectivity check, pass matching --start and --end quarters. Such a check is too short to fit the models.
+**Full empirical run** (needs access to `api.fdic.gov`; downloads are cached and resumable):
 
-## Data and estimand
+```sh
+python project.py empirical --end 2026Q3
+```
 
-* FDIC BankFind financials, one row per insurance certificate and report quarter. NTLNLS is cumulative calendar-year net charge-offs. The pipeline differences within a year and uses the reported first-quarter amount directly. LNLSGR is the origin gross loan and lease balance. Both amounts are in thousands of dollars. Confirm the mapping and reconcile a sample against RI-B and RC-C before interpreting results. [FDIC API documentation](https://api.fdic.gov/banks/docs/)
-* Each target is the sum of four consecutive future quarterly net charge-offs divided by loans at the forecast origin. Rates are fractions and can be negative. Origin balances make implied dollar forecasts directly comparable across models. Missing flows, gaps and nonpositive origin balances exclude that target. All-bank retrieval includes historical charters. Exits and mergers can still affect the scored sample. Inspect coverage_by_origin.csv before drawing population-level conclusions.
-* The two FRED native-frequency tables are included from January 2001, retrieved November 29, 2026. The macro panel has 103 quarters ending 2026Q3. GDP is already annualized quarterly growth. Unemployment is a quarterly mean. October 2025 is missing in the source, so 2025Q4 uses two published months. The observation count is included. The uncompleted 2026Q4 unemployment quarter is excluded. Run python macro.py to rebuild the panel. These are revised data. [Unemployment](https://fred.stlouisfed.org/data/UNRATE) · [Real GDP growth](https://fred.stlouisfed.org/data/A191RL1Q225SBEA)
-* The macro-sensitive models use all four supplied quarterly values for both series, trailing four-quarter losses over current loans, and log origin loans. The historical bank mean uses a pooled training mean for unseen banks. Bank predictors stop at the origin. Report quarter labels abstract from filing delays.
-
-## Evaluation
-
-Fit labels mature by 2015Q4. Calibration origins start at 2015Q4 and calibration labels mature by 2019Q4. The first evaluation origin is 2019Q4, forecasting losses from 2020Q1 through 2020Q4. Later evaluation origins require all four outcomes and all four quarters of macro data. No outcome quarter is shared across fit, calibration and evaluation. Models are frozen after fitting. Within each split, neighboring origins overlap.
-
-forecasts.csv contains predictions, actuals and bounds. metrics.csv reports overall and origin-specific MAE, RMSE and origin-loan-weighted MAE in basis points, mean absolute dollar error, and empirical coverage of nominal 90% intervals. Each model uses a pooled finite-sample calibration quantile of absolute errors. Correlated banks, overlapping horizons and shocks limit exchangeability. Inspect the origin-level coverage in shock years. This is a conditional backtest with realized future macro data.
-
-fed_scenario.csv uses 2025Q4 bank inputs and each of the Fed's published 2026Q1–Q4 baseline and severely adverse paths for real GDP growth and unemployment. It can score banks with no mature 2026 loss label. Match predictions by bank and model and compare the change in rates and implied dollars. The historical bank mean should have zero change. Inspect the direction and dispersion of OLS and boosting responses, particularly where macro inputs exceed training support. [Federal Reserve final 2026 scenarios, Tables 3.A and 4.A](https://www.federalreserve.gov/publications/2026-stress-test-scenarios.htm)
-
-## Compute and next experiments
-
-The first three models run on CPU. On a Slurm cluster, copy the checkout and data, create the environment there, and submit from the repository root:
+The report is written to `results/empirical-through-2026Q3/index.html`. To run on a Slurm cluster:
 
 ```sh
 sbatch hpc/backtest.sbatch data/empirical results/empirical
 ```
 
-The submission is a portable template. Set account and partition according to the cluster. No cluster credentials are needed for local work.
+## Data sources
 
-Next milestone: validate FDIC reporting units, field history, merger effects, and panel attrition on real filings. Then add a frozen Chronos-2 comparator using past bank losses and known future macro covariates, aligned to the same bank-origins, denominator, and calibration split. Record checkpoint revision, pretraining dates and possible overlap with evaluation data. Treat its historical evaluation as retrospective. Try zero-shot inference before allocating a GPU for fine-tuning. [Chronos-2 model card](https://huggingface.co/amazon/chronos-2)
+- [FDIC BankFind Suite API](https://api.fdic.gov/banks/docs/): quarterly Call Report financials and Summary of Deposits
+- [FRED](https://fred.stlouisfed.org/): civilian unemployment rate (UNRATE) and real GDP growth (A191RL1Q225SBEA)
+- [Federal Reserve 2026 stress test scenarios](https://www.federalreserve.gov/publications/2026-stress-test-scenarios.htm)
+- [OpenFEMA](https://www.fema.gov/about/openfema/data-sets): disaster declarations and NFIP claims
+- [Chronos-2](https://huggingface.co/amazon/chronos-2) and [TimesFM](https://github.com/google-research/timesfm) pretrained models
 
-After the core comparison, test lagged county-level FEMA declarations and NFIP claims using prior available FDIC Summary of Deposits branch-deposit weights. Compare matched bank-origins with and without exposure for OLS and boosting. Branch presence proxies for lending geography. Claims also reflect insurance take-up and reporting delays. Test alternative weighting and geographic coverage.
+## Limitations
+
+Evaluation is retrospective. Under loan weighting there are only about 30 effective banks per origin. TimesFM's pretraining corpus is undisclosed, so leakage on real series cannot be fully ruled out. The foundation models are evaluated zero-shot.
+
+## Author
+
+**Komal Neupane** · [GitHub](https://github.com/komalnpn)

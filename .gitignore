@@ -1,6 +1,19 @@
+# Python
 .venv/
 __pycache__/
+*.pyc
+
+# Local data and outputs
 data/
 results/
 *.out
+
+# Internal notes and agent instructions
+agent.md
+AGENTS.md
+CLAUDE.md
+handover.md
+*.bundle
+
+# OS
 .DS_Store
